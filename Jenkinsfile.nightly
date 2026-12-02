@@ -1,0 +1,96 @@
+// Nightly release build for GlassFinder Android: weekdays around 3 am, build
+// main, sign it with the upload key, keep the APK and the AAB for Play.
+// Plain Pipeline job glassfinder-android-nightly reads this file from SCM.
+pipeline {
+    agent any
+
+    triggers {
+        // 3 am, an hour after the iOS nightly, so they don't compete for the Mac
+        cron('H 3 * * 1-5')
+    }
+
+    options {
+        timestamps()
+        timeout(time: 60, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        JAVA_HOME    = '/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home'
+        ANDROID_HOME = "${env.HOME}/Library/Android/sdk"
+        GRADLE_OPTS  = '-Dorg.gradle.daemon=false'
+        // Play needs a higher versionCode for every upload: use the Jenkins
+        // build number. versionName comes from config/version.properties.
+        VERSION_CODE = "${env.BUILD_NUMBER}"
+        APKSIGNER    = "${env.HOME}/Library/Android/sdk/build-tools/36.0.0/apksigner"
+        AAPT2        = "${env.HOME}/Library/Android/sdk/build-tools/36.0.0/aapt2"
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh './gradlew clean testReleaseUnitTest'
+            }
+        }
+
+        stage('Build and sign') {
+            steps {
+                // Upload key from Jenkins credentials. The keystore file is written
+                // to a temporary path for this step only; passwords are masked.
+                // Single quotes: the shell expands them, Groovy never sees them.
+                withCredentials([
+                    file(credentialsId: 'android-upload-keystore', variable: 'ANDROID_KEYSTORE_PATH'),
+                    string(credentialsId: 'android-keystore-password', variable: 'ANDROID_KEYSTORE_PASSWORD'),
+                    string(credentialsId: 'android-key-alias', variable: 'ANDROID_KEY_ALIAS'),
+                    string(credentialsId: 'android-key-password', variable: 'ANDROID_KEY_PASSWORD')
+                ]) {
+                    sh './gradlew assembleRelease bundleRelease -PversionCode="$VERSION_CODE"'
+                }
+            }
+        }
+
+        stage('Verify') {
+            steps {
+                sh '''
+                    set -e
+                    APK=app/build/outputs/apk/release/app-release.apk
+                    AAB=app/build/outputs/bundle/release/app-release.aab
+                    test -f "$APK" || { echo "No signed APK (is the keystore credential set?)"; exit 1; }
+                    test -f "$AAB"
+
+                    echo "--- APK signature ---"
+                    "$APKSIGNER" verify --print-certs "$APK" | grep -E "Signer #1 certificate (DN|SHA-256)"
+
+                    echo "--- Version ---"
+                    BADGING=$("$AAPT2" dump badging "$APK" | head -1)
+                    echo "$BADGING"
+                    CODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\\([0-9]*\\)'.*/\\1/p")
+                    NAME=$(echo "$BADGING" | sed -n "s/.*versionName='\\([^']*\\)'.*/\\1/p")
+                    REPO_NAME=$(sed -n 's/^versionName=//p' config/version.properties)
+                    if [ "$CODE" != "$VERSION_CODE" ]; then
+                        echo "versionCode $CODE does not match Jenkins build number $VERSION_CODE"; exit 1
+                    fi
+                    if [ "$NAME" != "$REPO_NAME" ]; then
+                        echo "versionName $NAME does not match config/version.properties ($REPO_NAME)"; exit 1
+                    fi
+                    echo "Nightly $NAME ($CODE)"
+                '''
+                archiveArtifacts artifacts: 'app/build/outputs/apk/release/app-release.apk, app/build/outputs/bundle/release/app-release.aab, app/build/outputs/mapping/release/mapping.txt',
+                                 fingerprint: true
+            }
+        }
+    }
+
+    post {
+        always {
+            junit testResults: 'app/build/test-results/**/*.xml', allowEmptyResults: true
+        }
+    }
+}
