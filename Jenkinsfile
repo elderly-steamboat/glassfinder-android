@@ -1,7 +1,9 @@
 // PR gate for GlassFinder Android: unit tests, lint and a debug build on every
 // pull request. Multibranch job glassfinder-android reads this file.
 pipeline {
-    agent any
+    // Any agent labelled android (android-agent today), not a node name, so a
+    // second machine with the same label can take PR builds too.
+    agent { label 'android' }
 
     options {
         timestamps()
