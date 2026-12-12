@@ -38,7 +38,11 @@ pipeline {
 
         stage('Test') {
             steps {
-                sh './gradlew clean testReleaseUnitTest'
+                // AGP creates unit-test tasks for the debug build type only, so
+                // testReleaseUnitTest doesn't exist. Unit tests check logic that is the
+                // same in both build types; release-only problems (R8, signing) show up
+                // when the next stage builds the release APK and AAB.
+                sh './gradlew clean testDebugUnitTest'
             }
         }
 
