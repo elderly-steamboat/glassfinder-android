@@ -2,7 +2,9 @@
 // main, sign it with the upload key, keep the APK and the AAB for Play.
 // Plain Pipeline job glassfinder-android-nightly reads this file from SCM.
 pipeline {
-    agent any
+    // Any agent labelled android (android-agent today), not a node name, so a
+    // second machine with the same label can take the nightly too.
+    agent { label 'android' }
 
     triggers {
         // 3 am, an hour after the iOS nightly, so they don't compete for the Mac
